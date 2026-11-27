@@ -32,8 +32,18 @@ $hiddenTask = Join-Path $ToolboxPath "tools\run-hidden\HiddenTask.ps1"
 if (-not (Test-Path $hiddenTask)) { throw "ai-toolbox checkout missing: $hiddenTask" }
 . $hiddenTask
 $action = New-HiddenTaskAction -FilePath $pwshExe -ArgumentList @("-NoProfile", "-File", $script)
-# -Once with a repetition interval and no duration repeats indefinitely
-$trigger = New-ScheduledTaskTrigger -Once -At $FirstRunAt -RepetitionInterval (New-TimeSpan -Hours $IntervalHours)
+# One daily trigger per slot (05:00, 11:00, 17:00, 23:00), each without a UTC
+# offset. The cmdlet writes the start as an instant ("...T04:00:00+01:00"), and
+# the scheduler keeps the instant, not the hour: on the P15 the backup ran at
+# 04:00/10:00/16:00/22:00 from the end of October 2026 on. Wall-clock daily
+# triggers follow daylight saving, like the bisync (install-sync-task.ps1).
+if (24 % $IntervalHours) { throw "IntervalHours must divide 24 (is $IntervalHours)" }
+$first = [datetime]::Today.Add([timespan]::Parse($FirstRunAt))
+$trigger = foreach ($k in 0..(24 / $IntervalHours - 1)) {
+    $t = New-ScheduledTaskTrigger -Daily -At $first.AddHours($k * $IntervalHours)
+    $t.StartBoundary = ([datetime]$t.StartBoundary).ToString("yyyy-MM-dd'T'HH:mm:ss")
+    $t
+}
 $settings = New-ScheduledTaskSettingsSet -RunOnlyIfNetworkAvailable -StartWhenAvailable `
     -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 20) `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -41,4 +51,4 @@ $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" 
 
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal `
     -Settings $settings -Description "restic backup of C: and D:\Meine Ablage to the Hetzner Storage Box (drive-sync)" -Force | Out-Null
-Write-Host "Scheduled task '$TaskName' registered (every $IntervalHours h from $FirstRunAt, elevated, missed runs start when available)."
+Write-Host "Scheduled task '$TaskName' registered (daily at $(($trigger | ForEach-Object { ([datetime]$_.StartBoundary).ToString('HH:mm') }) -join ', '), local time, elevated, missed runs start when available)."
