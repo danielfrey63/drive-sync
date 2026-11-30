@@ -17,6 +17,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# RunLevel Highest needs an elevated shell; without it Register-ScheduledTask
+# fails with "access denied" as a non-terminating CIM error.
+$id = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not $id.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw "Run this from an elevated shell (Run as administrator)."
+}
 . (Join-Path $PSScriptRoot "..\config.ps1")
 . (Join-Path $PSScriptRoot "backup-config.ps1")
 if (-not $FirstRunAt) { $FirstRunAt = $BackupConfig.FirstRunAt }
@@ -50,5 +56,5 @@ $settings = New-ScheduledTaskSettingsSet -RunOnlyIfNetworkAvailable -StartWhenAv
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
 
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal `
-    -Settings $settings -Description "restic backup of C: and D:\Meine Ablage to the Hetzner Storage Box (drive-sync)" -Force | Out-Null
+    -Settings $settings -Description "restic backup of C: and D:\Meine Ablage to the Hetzner Storage Box (drive-sync)" -Force -ErrorAction Stop | Out-Null
 Write-Host "Scheduled task '$TaskName' registered (daily at $(($trigger | ForEach-Object { ([datetime]$_.StartBoundary).ToString('HH:mm') }) -join ', '), local time, elevated, missed runs start when available)."
