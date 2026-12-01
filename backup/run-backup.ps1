@@ -296,7 +296,9 @@ try {
         try {
             $all = Get-BackupSnapshotStats -Config $cfg
             foreach ($source in $cfg.Sources) {
-                $fresh = @($all | Where-Object { $_.Path -eq $source -and $_.Time -ge $runStart } | Sort-Object Time)
+                # only this machine's snapshots: another machine may back up
+                # the same path into the repository during this run
+                $fresh = @($all | Where-Object { $_.Path -eq $source -and $_.Host -ieq $env:COMPUTERNAME -and $_.Time -ge $runStart } | Sort-Object Time)
                 foreach ($snap in $fresh) {
                     $history = @($all | Where-Object { $_.Time -lt $snap.Time })
                     $verdict = Test-BackupAnomaly -Config $cfg -Stat $snap -History $history

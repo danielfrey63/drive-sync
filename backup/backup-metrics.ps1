@@ -75,7 +75,11 @@ function Get-BackupSnapshotStats {
         [pscustomobject]@{
             ShortId     = $s.short_id
             Time        = [datetime]$s.time
-            Chain       = ($s.paths -join ",")
+            # a chain is one machine's one source: since 2026-11-30 the P16
+            # backs up its own C:\ into the same repository, and judged as one
+            # chain with the devbox's C:\ every alternation read as a 52 % shrink
+            Host        = "$($s.hostname)"
+            Chain       = "$($s.hostname)|$($s.paths -join ",")"
             Path        = $s.paths[0]
             New         = [int]$new
             Changed     = [int]$chg

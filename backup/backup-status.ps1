@@ -24,7 +24,7 @@ $ErrorActionPreference = "Stop"
 if ($Audit) {
     $all = Get-BackupSnapshotStats -Config $BackupConfig
     if ($all.Count -eq 0) { Write-Host "no snapshots with a summary found"; exit 1 }
-    Write-Host ("{0,-14} {1,-16} {2,9} {3,9} {4,9} {5,7} {6,7}  {7}" -f "TIME", "CHAIN", "CHANGED", "NEW", "SHRINK", "RATIO", "UP GB", "VERDICT")
+    Write-Host ("{0,-14} {1,-34} {2,9} {3,9} {4,9} {5,7} {6,7}  {7}" -f "TIME", "CHAIN", "CHANGED", "NEW", "SHRINK", "RATIO", "UP GB", "VERDICT")
     $tripped = 0
     foreach ($s in $all) {
         $verdict = Test-BackupAnomaly -Config $BackupConfig -Stat $s -History @($all | Where-Object { $_.Time -lt $s.Time })
@@ -33,8 +33,8 @@ if ($Audit) {
         $mark = $verdict.Level
         if ($s.IsInitial) { $mark = "exempt (initial)" }
         if ($verdict.Level -eq "alarm") { $tripped++ }
-        Write-Host ("{0,-14} {1,-16} {2,9:P2} {3,9:P2} {4,9} {5,7:N2} {6,7:N1}  {7}" -f `
-            $s.Time.ToString("dd.MM. HH:mm"), $s.Path, $s.ChangedRate, $s.NewRate, $shrink, $s.Ratio, ($s.Packed / 1GB), $mark)
+        Write-Host ("{0,-14} {1,-34} {2,9:P2} {3,9:P2} {4,9} {5,7:N2} {6,7:N1}  {7}" -f `
+            $s.Time.ToString("dd.MM. HH:mm"), $s.Chain, $s.ChangedRate, $s.NewRate, $shrink, $s.Ratio, ($s.Packed / 1GB), $mark)
         foreach ($r in $verdict.Reasons) { Write-Host "                 -> $r" }
         foreach ($n in $verdict.Notes)   { Write-Host "                 -> note: $n" }
     }
