@@ -29,6 +29,7 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "..\config.ps1")
 . (Join-Path $PSScriptRoot "backup-config.ps1")
 . (Join-Path $PSScriptRoot "backup-metrics.ps1")
+. (Join-Path $PSScriptRoot "power-guard.ps1")
 
 $cfg = $BackupConfig
 $runStart = Get-Date
@@ -94,6 +95,12 @@ if (Test-Path $lock) {
 }
 Set-Content -Path $lock -Value $PID
 try {
+    # no automatic standby during the run, and restic stopped at once when
+    # the machine goes to sleep anyway (power-guard.ps1)
+    $guard = Start-BackupPowerGuard
+    if (-not $guard.Holding -or -not $guard.Listening) {
+        Log "WARN power guard incomplete (standby blocked: $($guard.Holding), suspend watched: $($guard.Listening))"
+    }
     $env:RESTIC_REPOSITORY    = $cfg.Repository
     $env:RESTIC_PASSWORD_FILE = $cfg.PasswordFile
     $env:RESTIC_CACHE_DIR     = $cfg.CacheDir
@@ -182,6 +189,7 @@ try {
         for ($attempt = 1; $attempt -le $attempts; $attempt++) {
             $srcOut = & $cfg.Restic @args @common 2>&1 | Tee-Object -FilePath $log -Append
             $rc = $LASTEXITCODE
+            if (Test-BackupSuspended) { break }
             $vssLost = 0
             if ($rc -eq 3 -and $useVss -and -not $DryRun) { $vssLost = Test-VssLost @($srcOut) $cfg.VssLossErrorLimit }
             if ($vssLost -gt 0) {
@@ -213,7 +221,22 @@ try {
             & $cfg.Restic unlock @common 2>&1 | Out-Null
         }
         $out += $srcOut
+        if (Test-BackupSuspended) { break }
         if ($rc -notin 0, 3) { break }   # skip remaining sources, keep rc for the exit path
+    }
+
+    # The machine went to standby mid-run and restic was stopped for it. Not
+    # a failure: nothing was saved, the next run starts from the last complete
+    # snapshot. It counts towards the postponement streak, so a machine that
+    # is always closed during its slot still raises the alarm in the end.
+    if (Test-BackupSuspended) {
+        $missed = (Get-PostponeCount) + 1
+        Set-Content -Path $postponeStamp -Value $missed
+        Log "backup POSTPONED: standby during [$source], restic stopped ($([BackupPowerGuard]::Stopped) process(es)) - $missed in a row, next run continues"
+        if ($missed -ge $cfg.PostponeEscalateAfter) {
+            Fail "backup FAILED: $missed runs in a row without a backup (last one stopped for standby)" 1
+        }
+        exit 0
     }
     $out | Select-Object -Last 8 | Out-Host
 
@@ -345,8 +368,11 @@ try {
     # group-by host,paths: the C: chain and the D: chain age independently -
     # grouped by host alone, C and D snapshots of the same day would compete
     # for the single keep-daily slot
+    # forget takes an exclusive lock; with two machines in one repository the
+    # other one's backup may hold a lock, so wait instead of failing at once
+    # (30.11.2026: "repository is already locked by ... DESKTOP-ORT64TC", rc 11)
     Log "forget: keep all within $($cfg.KeepWithin), then $($cfg.KeepDaily) daily / $($cfg.KeepMonthly) monthly"
-    & $cfg.Restic forget --keep-within $cfg.KeepWithin --keep-daily $cfg.KeepDaily `
+    & $cfg.Restic forget --retry-lock 30m --keep-within $cfg.KeepWithin --keep-daily $cfg.KeepDaily `
         --keep-monthly $cfg.KeepMonthly --group-by host,paths @common 2>&1 | Tee-Object -FilePath $log -Append | Out-Host
     if ($LASTEXITCODE -ne 0) { Fail "forget FAILED rc=$LASTEXITCODE" $LASTEXITCODE }
 
@@ -382,5 +408,6 @@ try {
     Log "all done"
 }
 finally {
+    Stop-BackupPowerGuard
     Remove-Item $lock -ErrorAction SilentlyContinue
 }

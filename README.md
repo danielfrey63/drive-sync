@@ -280,6 +280,7 @@ drive-sync replaced Google's official DriveFS client after it repeatedly failed 
 | `test-remote-lease.ps1` | tests for the lease against a scratch folder: take, see, renew, release, expiry, the same-moment race, an unreachable remote (local only) |
 | `test-recycle-guard.ps1` | a cloud signal never recycles a local item that matches only in another letter case, nor a large folder (local only; re-enacts 2026-11-22) |
 | `test-revive-guard.ps1` | the revive guard finds a candidate in the baseline listing despite rclone's escapes and NFD names (local only) |
+| `test-power-guard.ps1` | the backup's power guard holds its request, registers for standby and stops only its own child processes (local only) |
 | `run-tests.ps1` | runs all offline tests in parallel, one line per test, full output of a failing one; `-IfStaged` for the pre-commit hook |
 | `test-pending-rename.ps1` | an upload pending when its file or folder is renamed follows the new name, and a copy a resync brought back under the old name is recycled; `-Live` runs it against the watcher and the cloud in `Temp\` |
 | `test-filters.ps1` | the watchers' exclude logic (`filter-rules.ps1`) must give rclone's answer for a sample of every rule in `filters.txt` – run it after each filter change (local only) |
