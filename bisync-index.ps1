@@ -38,3 +38,31 @@ function Get-BisyncListings([string]$localPath, [string]$remote) {
     }
     [pscustomobject]@{ Path1 = $p1; Path2 = $p2 }
 }
+
+# rclone's escaped listing path back to the plain one: \uXXXX, \" and \\
+# (see the header above). Paths without a backslash come back unchanged.
+function ConvertFrom-ListingPath([string]$quoted) {
+    if ($quoted.IndexOf([char]92) -lt 0) { return $quoted }
+    [regex]::Replace($quoted, '\\(u[0-9A-Fa-f]{4}|.)', {
+        param($m)
+        $e = $m.Groups[1].Value
+        if ($e.Length -eq 5) { return [string][char][Convert]::ToInt32($e.Substring(1), 16) }
+        switch ($e) { 't' { "`t" } 'n' { "`n" } 'r' { "`r" } default { $e } }
+    })
+}
+
+# Which of $paths (rel, "/" separators) the listing knows. Streams the file
+# once (1.66 M lines, ~15 s) and compares in NFC, so a name Drive reports in
+# NFD still finds its entry.
+function Find-ListingPaths([string]$listing, [string[]]$paths) {
+    $want = [System.Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+    foreach ($p in $paths) { $want[$p.Normalize([Text.NormalizationForm]::FormC)] = $p }
+    $found = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($line in [IO.File]::ReadLines($listing)) {
+        $a = $line.IndexOf('"')
+        if ($a -lt 0 -or -not $line.EndsWith('"')) { continue }
+        $rel = (ConvertFrom-ListingPath $line.Substring($a + 1, $line.Length - $a - 2)).Normalize([Text.NormalizationForm]::FormC)
+        if ($want.ContainsKey($rel)) { [void]$found.Add($want[$rel]) }
+    }
+    return , $found
+}

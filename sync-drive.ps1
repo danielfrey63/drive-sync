@@ -12,6 +12,9 @@
 # - Deletes the watchers only journalled (beyond MaxDeletes) are carried out
 #   before bisync looks (journal-replay.ps1); exit 20 = that failed and the
 #   bisync was not started.
+# - Local files missing from the last baseline that another machine deleted
+#   meanwhile are recycled before bisync can upload them (resync-guard.ps1
+#   -OnlyNew, ReviveGuardMaxRecycle).
 # - Every EmptyDirCleanupDays a successful run also prunes empty folder
 #   skeletons on the remote (rclone rmdirs) - bisync itself only tracks files
 #   and never sees directories without any.
@@ -184,6 +187,16 @@ try {
     # everything deleted elsewhere since (676 revived files, 2026-09-25). The
     # guard recycles local twins of trashed cloud files first; a failed guard
     # must not fall through to a blind resync.
+    # A normal run has the same gap for files born after the last baseline:
+    # bisync reads them as new and uploads them, even when another machine
+    # deleted them meanwhile (2026-12-03: four decks back from the P16). The
+    # guard with -OnlyNew recycles those; a failure here only costs the old
+    # behaviour, so the run goes on.
+    if (-not $Resync -and -not $replayFailed -and $DriveSyncConfig.ReviveGuardMaxRecycle -gt 0) {
+        & pwsh -NoProfile -File (Join-Path $PSScriptRoot "resync-guard.ps1") -OnlyNew `
+            -MaxRecycle $DriveSyncConfig.ReviveGuardMaxRecycle -DryRun:$DryRun -LogFile $logFile
+        if ($LASTEXITCODE -ne 0) { Write-Warning "revive guard failed (exit $LASTEXITCODE) - running bisync without it; see $logFile" }
+    }
     if ($Resync -and -not $SkipResyncGuard) {
         & pwsh -NoProfile -File (Join-Path $PSScriptRoot "resync-guard.ps1") -DryRun:$DryRun -LogFile $logFile
         if ($LASTEXITCODE -ne 0) {

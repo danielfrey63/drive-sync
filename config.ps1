@@ -37,6 +37,12 @@ $DriveSyncConfig = @{
     # after a local folder had been removed by mistake.
     BisyncMaxDeletePercent = 5
 
+    # before a normal bisync, recycle local files that are not in the last
+    # baseline but were deleted in the cloud meanwhile (resync-guard.ps1
+    # -OnlyNew) - otherwise bisync reads them as new and uploads them again.
+    # More stale copies than this at once are only reported. 0 = off.
+    ReviveGuardMaxRecycle = 50
+
     # record the paths a MaxDeletes storm dropped and carry them out before the
     # next bisync (journal-replay.ps1). Without this the cap does not defer a
     # delete, it can invert it: a file created after the last baseline and

@@ -24,6 +24,16 @@
 # above cannot see them. Same code as before every nightly run
 # (journal-replay.ps1).
 #
+# The same rule protects a normal run (-OnlyNew, before every nightly bisync):
+# a file that is not in the last baseline listing looks "new" to bisync, and a
+# new local file is uploaded - also when another machine created and deleted
+# it while this one was asleep. On 2026-12-03 02:15 the P16 re-uploaded four
+# workshop decks the P15 had deleted at 20:33 the evening before; its own
+# copies had come down at 19:00-20:31 and were in no listing of the P16. With
+# -OnlyNew only candidates the path1 listing does not know are considered
+# (deletions of known files are bisync's own job), step 0 is left to the
+# caller, and more than -MaxRecycle of them are reported, not recycled.
+#
 # Usage:
 #   pwsh -File resync-guard.ps1            # act
 #   pwsh -File resync-guard.ps1 -DryRun    # report only
@@ -37,7 +47,11 @@
 param(
     [switch]$DryRun,
     [string]$Scope = "",
-    [string]$LogFile = ""
+    [string]$LogFile = "",
+    # normal run: only files the last baseline listing does not know
+    [switch]$OnlyNew,
+    # with -OnlyNew: more candidates than this are reported, not recycled
+    [int]$MaxRecycle = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -79,10 +93,12 @@ function Write-Log([string]$msg) {
 # Only path1: what the cloud deleted (path2) is exactly what the tombstone
 # rule below covers, with the trashed file's own modtime as the stricter bound.
 $rules = Get-ExcludeRules $filters
-$replay = Invoke-JournalledDeletes -Side "path1" -LocalRoot $DriveSyncConfig.LocalRoot -Remote $DriveSyncConfig.Remote `
-    -StateDir $DriveSyncConfig.StateDir -RcloneExe $rcloneExe -Rules $rules -Scope $Scope -DryRun:$DryRun `
-    -Log { param($m) Write-Log $m }
-if (-not $replay.Ok) { exit 2 }
+if (-not $OnlyNew) {
+    $replay = Invoke-JournalledDeletes -Side "path1" -LocalRoot $DriveSyncConfig.LocalRoot -Remote $DriveSyncConfig.Remote `
+        -StateDir $DriveSyncConfig.StateDir -RcloneExe $rcloneExe -Rules $rules -Scope $Scope -DryRun:$DryRun `
+        -Log { param($m) Write-Log $m }
+    if (-not $replay.Ok) { exit 2 }
+}
 
 # --- 1. trashed cloud files: path|modtime -----------------------------------
 # One flat Drive API query (drive-api.ps1, ~75 s on 2026-10-22) instead of
@@ -147,6 +163,22 @@ foreach ($p in $trash.Keys) {
 Write-Log "local twins of trashed files: $($candidates.Count)"
 if ($candidates.Count -eq 0) { exit 0 }
 
+# --- 2b. normal run: only what the baseline does not know ------------------------
+# A file in the listing that was deleted in the cloud is a plain delete for
+# bisync. Only a file the listing lacks would be read as new and uploaded.
+if ($OnlyNew) {
+    . (Join-Path $PSScriptRoot "bisync-index.ps1")
+    $listings = Get-BisyncListings $DriveSyncConfig.LocalRoot $DriveSyncConfig.Remote
+    if (-not $listings) { Write-Log "no baseline listing found - nothing to compare, skipped"; exit 0 }
+    $prefix = if ($Scope) { "$Scope/" } else { "" }
+    $known = Find-ListingPaths $listings.Path1 @($candidates | ForEach-Object { "$prefix$_" })
+    $unknown = @($candidates | Where-Object { -not $known.Contains("$prefix$_") })
+    Write-Log "of these, not in the last baseline: $($unknown.Count)"
+    $candidates.Clear()
+    foreach ($u in $unknown) { $candidates.Add($u) }
+    if ($candidates.Count -eq 0) { exit 0 }
+}
+
 # --- 3. drop candidates that are live in the cloud ----------------------------
 # The trash is full of identical twins of LIVE files: every dedupe run leaves
 # the deleted duplicate there with the same path and modtime as the survivor,
@@ -187,6 +219,16 @@ foreach ($r in $revive) {
     }
 }
 Write-Log "live in cloud again (kept): $($candidates.Count - $revive.Count); would be revived by resync: $($revive.Count)"
+
+# a normal run recycles a handful; many at once means a situation nobody
+# foresaw (a restored folder, a moved tree) - report it and touch nothing
+if ($OnlyNew -and $MaxRecycle -gt 0 -and $revive.Count -gt $MaxRecycle) {
+    Write-Log "WARN $($revive.Count) stale copies exceed the limit of $MaxRecycle - none recycled, bisync will upload them"
+    foreach ($p in ($revive | Select-Object -First 20)) { Write-Log "  e.g. $p" }
+    Send-DriveSyncAlert -Key "revive-guard-limit" -Title "Drive-Sync: viele Wiedergänger" `
+        -Body "$($revive.Count) lokale Dateien sind in der Cloud gelöscht, aber nicht im letzten Abgleich. Nichts recycelt, der Abgleich lädt sie wieder hoch. Klick öffnet das Log." -Details $LogFile | Out-Null
+    exit 0
+}
 
 # --- 4. recycle -----------------------------------------------------------------
 $ok = 0; $failed = 0
