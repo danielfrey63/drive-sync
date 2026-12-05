@@ -131,7 +131,25 @@ $BackupConfig = @{
     PostBackupScripts = @()
     FirstRunAt   = "05:00"                 # after the 04:00 bisync
     IntervalHours = 6                      # 05:00, 11:00, 17:00, 23:00
+
+    # Large new trees: the first upload of 1+ TB takes days, longer than the
+    # task's 20 h limit, and would delay every C:/D: snapshot meanwhile. Such
+    # a source is listed here instead; initial-ingest.ps1 uploads it once
+    # without a time limit, writes a marker, and from then on it is an ordinary
+    # entry of Sources (appended below). Machine-specific -> local config.
+    IngestSources = @()
 }
 
 $__localBackupConfig = Join-Path $PSScriptRoot "backup-config.local.ps1"
 if (Test-Path $__localBackupConfig) { . $__localBackupConfig }
+
+# marker of a finished initial ingest; shared with initial-ingest.ps1
+function Get-IngestMarker([string]$source) {
+    $name = ($source -replace '[^A-Za-z0-9]+', '_').Trim('_')
+    Join-Path $env:LOCALAPPDATA "drive-sync\ingest-done-$name.txt"
+}
+foreach ($__src in @($BackupConfig.IngestSources)) {
+    if ($__src -and (Test-Path (Get-IngestMarker $__src)) -and ($BackupConfig.Sources -notcontains $__src)) {
+        $BackupConfig.Sources += $__src
+    }
+}

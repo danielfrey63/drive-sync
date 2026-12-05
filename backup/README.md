@@ -29,6 +29,7 @@ C:\  +  D:\Meine Ablage
 | `run-backup.ps1` | the pipeline: backup → tripwire → forget → (Sundays) prune → check; lock, daily log, error summary. `-DryRun` scans without uploading, `-NoVss` skips the snapshot, `-SkipMaintenance` stops after the backup, `-ClearAnomaly` releases the tripwire latch |
 | `backup-config.ps1` | repository, password file, retention, schedule, pinned ssh command, tripwire thresholds. Machine-specific overrides go into `backup-config.local.ps1` (gitignored) |
 | `backup-metrics.ps1` | shared: turns the summaries restic stores inside each snapshot into per-chain rates, and judges a run against the thresholds |
+| `initial-ingest.ps1` | first upload of a large new tree listed in `IngestSources` (days, beyond the task's 20 h limit), in parallel to the normal runs; on success a marker makes it an ordinary entry of `Sources`. Idempotent, resumes from the repository index |
 | `power-guard.ps1` | keeps the machine awake during a run and stops restic when it goes to standby anyway (see *Standby guard* above) |
 | `restic-excludes.txt` | what stays out (see *Decisions*) |
 | `install-backup-task.ps1` | registers the elevated scheduled task (idempotent). Starts pwsh windowless through `ai-toolbox/tools/run-hidden` (sibling checkout, `-ToolboxPath` overrides) — `-WindowStyle Hidden` alone flashes a console window on every run |

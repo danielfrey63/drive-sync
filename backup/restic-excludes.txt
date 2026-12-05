@@ -193,3 +193,7 @@ D:\Meine Ablage\Develop\**\build
 D:\Meine Ablage\Develop\**\target
 D:\Meine Ablage\Develop\**\dist
 D:\Meine Ablage\Develop\**\out
+
+# --- E: (DESKTOP-ORT64TC, decision 2026-12-05): retired VM disks are not kept ---
+E:\Maring VM
+E:\Tom's X1
