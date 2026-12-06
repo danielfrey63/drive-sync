@@ -64,7 +64,10 @@ if ($task) {
 }
 $proc = Get-Process restic -ErrorAction SilentlyContinue
 if ($proc) {
-    Write-Host ("Process:  running (PID {0}, since {1}, {2} MB)" -f $proc.Id, $proc.StartTime.ToString('HH:mm'), [int]($proc.WorkingSet64 / 1MB))
+    # with the date: an initial ingest runs for days, and a bare "since 10:45"
+    # reads as "this morning" for a process that started yesterday
+    Write-Host ("Process:  running (PID {0}, since {1}, {2:N1} h, {3} MB)" -f $proc.Id,
+        $proc.StartTime.ToString('dd.MM. HH:mm'), ((Get-Date) - $proc.StartTime).TotalHours, [int]($proc.WorkingSet64 / 1MB))
 } else {
     Write-Host "Process:  not running"
 }
@@ -89,6 +92,21 @@ if ($latch) {
 } else {
     Write-Host "Tripwire: armed, no anomaly latched"
 }
+
+# retention can stall for a benign reason - another machine's backup, or a long
+# initial ingest on this one, holds the repository lock and forget exits 11.
+# That is not reported as a failure any more, so show it here instead.
+$retentionStamp = Join-Path $DriveSyncConfig.StateDir "backup-retention.txt"
+$retentionAt = [datetime]::MinValue
+if ((Test-Path $retentionStamp) -and [datetime]::TryParse((Get-Content $retentionStamp -Raw).Trim(), [ref]$retentionAt)) {
+    $hours = ((Get-Date) - $retentionAt).TotalHours
+    $verdict = if ($hours -ge $BackupConfig.RetentionStaleHours) { "STALE - check for a leftover lock: restic unlock" } else { "ok" }
+    Write-Host ("Forget:   last run (or wait since) {0}, {1:N1} h ago, limit {2} h - {3}" -f
+        $retentionAt.ToString("dd.MM. HH:mm"), $hours, $BackupConfig.RetentionStaleHours, $verdict)
+}
+else { Write-Host "Forget:   nothing on record yet" }
+$busy = @(Get-Process -Name restic -ErrorAction SilentlyContinue)
+foreach ($p in $busy) { Write-Host ("Forget:   blocked while restic PID {0} runs (since {1})" -f $p.Id, $p.StartTime.ToString("dd.MM. HH:mm")) }
 
 # per-snapshot deltas: restic stores the run summary in the snapshot itself;
 # data_added_packed is what actually went over the wire (dedup + compression)

@@ -352,7 +352,7 @@ try {
             $summary = @($latch.reasons) + @(
                 "Latched $($latch.time)."
                 "forget/prune/check stay off until reviewed."
-                "Release: run-backup.ps1 -ClearAnomaly"
+                "Release: & '$PSCommandPath' -ClearAnomaly"
                 "Log: $log"
             )
         }
@@ -361,7 +361,7 @@ try {
 
     if ($DryRun -or $SkipMaintenance) { exit 0 }
     if ($latch) {
-        Log "maintenance skipped: anomaly latch set $($latch.time) - release with: run-backup.ps1 -ClearAnomaly"
+        Log "maintenance skipped: anomaly latch set $($latch.time) - release with: & '$PSCommandPath' -ClearAnomaly"
         exit 0
     }
 
@@ -371,10 +371,77 @@ try {
     # forget takes an exclusive lock; with two machines in one repository the
     # other one's backup may hold a lock, so wait instead of failing at once
     # (30.11.2026: "repository is already locked by ... DESKTOP-ORT64TC", rc 11)
+    #
+    # Waiting is not always enough. A long source - E: was a 1.25 TB initial
+    # ingest from 05.12.2026, running over 25 h - holds its lock the whole time,
+    # so every slot burned the full 30 min and then reported "Backup FAILED"
+    # although all snapshots had been written. Retention that waits a day is
+    # not a failed backup. It becomes one when nobody is holding the lock any
+    # more and we just keep postponing, hence the staleness bound below.
+    $retentionStamp = Join-Path $DriveSyncConfig.StateDir "backup-retention.txt"
+    function Get-RetentionAgeHours {
+        if (-not (Test-Path $retentionStamp)) { return $null }
+        $raw = (Get-Content $retentionStamp -Raw -ErrorAction SilentlyContinue).Trim()
+        $t = [datetime]::MinValue
+        if (-not [datetime]::TryParse($raw, [ref]$t)) { return $null }
+        return ((Get-Date) - $t).TotalHours
+    }
+    # A foreign restic on THIS machine is visible, so skip the 30 min wait we
+    # already know will time out. The other machine's restic is not visible -
+    # that case still rides on --retry-lock.
+    function Get-ForeignRestic {
+        try { @(Get-Process -Name restic -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID }) }
+        catch { @() }
+    }
+    # Reports whether retention may be postponed; says FAILED itself if the
+    # repository has been out of reach for too long.
+    # $OwnerVisible decides whether the staleness bound applies at all. The
+    # bound exists for a lock NOBODY holds any more - a crashed run leaves one
+    # behind, and without a bound retention would be silently off for ever.
+    # When we can see the process holding the repository, there is no such
+    # doubt: waiting is correct and "restic unlock" would be exactly the wrong
+    # advice. E: ingested 1.25 TB over days in December 2026, which is long
+    # past any sensible bound and still perfectly healthy.
+    function Test-RetentionPostponable([string]$step, [string]$why, [switch]$OwnerVisible) {
+        $age = Get-RetentionAgeHours
+        if ($OwnerVisible) {
+            $for = if ($null -eq $age) { "none on record" } else { "last $([math]::Round($age, 1)) h ago" }
+            Log "$step postponed: $why ($for), waiting for it to finish"
+            return $true
+        }
+        if ($null -eq $age) {
+            # Nothing to measure against - a fresh repository, or the stamp was
+            # lost. Start the clock here rather than postponing forever; the
+            # stamp means "last forget, or when we first had to wait".
+            Set-Content -Path $retentionStamp -Value ((Get-Date).ToString("o"))
+            Log "$step postponed: $why (no forget on record, staleness clock starts now)"
+            return $true
+        }
+        if ($age -ge $cfg.RetentionStaleHours) {
+            Fail "$step FAILED: no retention for $([math]::Round($age / 24, 1)) days ($why) - if nothing is running, the lock is stale: restic unlock" 11
+        }
+        Log "$step postponed: $why (last forget $([math]::Round($age, 1)) h ago), the next run retries"
+        return $true
+    }
+
+    # No second toast on either path: "Backup done" has already gone out and is
+    # true. Postponed retention belongs in the log and in backup-status.ps1,
+    # and turns into a toast only when it goes stale.
+    $busy = @(Get-ForeignRestic)
+    if ($busy.Count -gt 0) {
+        $null = Test-RetentionPostponable "forget" "another restic is working in the repository (PID $($busy[0].Id), since $($busy[0].StartTime.ToString('dd.MM. HH:mm')))" -OwnerVisible
+        exit 0
+    }
     Log "forget: keep all within $($cfg.KeepWithin), then $($cfg.KeepDaily) daily / $($cfg.KeepMonthly) monthly"
     & $cfg.Restic forget --retry-lock 30m --keep-within $cfg.KeepWithin --keep-daily $cfg.KeepDaily `
         --keep-monthly $cfg.KeepMonthly --group-by host,paths @common 2>&1 | Tee-Object -FilePath $log -Append | Out-Host
-    if ($LASTEXITCODE -ne 0) { Fail "forget FAILED rc=$LASTEXITCODE" $LASTEXITCODE }
+    $forgetRc = $LASTEXITCODE
+    if ($forgetRc -eq 11) {
+        $null = Test-RetentionPostponable "forget" "repository locked by another machine"
+        exit 0
+    }
+    if ($forgetRc -ne 0) { Fail "forget FAILED rc=$forgetRc" $forgetRc }
+    Set-Content -Path $retentionStamp -Value ((Get-Date).ToString("o"))
 
     # maintenance once per maintenance day, not on every slot of it: a stamp
     # file carries the date of the last run, so the other three Sunday slots
@@ -394,16 +461,36 @@ try {
         Log "maintenance day, but $owner owns prune/check - skipped on $env:COMPUTERNAME"
     }
     elseif ($isMaintenanceDay) {
+        # The stamp goes down BEFORE the work so a prune that fails for a real
+        # reason is not retried on the three remaining slots of the day. A
+        # locked repository is not a real reason, so that one path puts the
+        # stamp back and a later slot tries again.
         Set-Content -Path $stamp -Value $today
+        function Reset-MaintenanceStamp {
+            if ($lastMaintenance) { Set-Content -Path $stamp -Value $lastMaintenance }
+            else { Remove-Item $stamp -ErrorAction SilentlyContinue }
+        }
         Log "prune"
         & $cfg.Restic prune --max-unused 5% @common 2>&1 | Tee-Object -FilePath $log -Append | Out-Host
-        if ($LASTEXITCODE -ne 0) { Fail "prune FAILED rc=$LASTEXITCODE" $LASTEXITCODE "Maintenance FAILED" }
+        $pruneRc = $LASTEXITCODE
+        if ($pruneRc -eq 11) {
+            Reset-MaintenanceStamp
+            Log "prune postponed: repository locked, a later slot today retries"
+            exit 0
+        }
+        if ($pruneRc -ne 0) { Fail "prune FAILED rc=$pruneRc" $pruneRc "Maintenance FAILED" }
 
         # $($...) is required: "--flag=$cfg.CheckSubset" would expand $cfg alone
         # and append the literal ".CheckSubset" (silently broke check until 06.09.2026)
         Log "check --read-data-subset=$($cfg.CheckSubset)"
         & $cfg.Restic check "--read-data-subset=$($cfg.CheckSubset)" @common 2>&1 | Tee-Object -FilePath $log -Append | Out-Host
-        if ($LASTEXITCODE -ne 0) { Fail "check FAILED rc=$LASTEXITCODE" $LASTEXITCODE "Maintenance FAILED" }
+        $checkRc = $LASTEXITCODE
+        if ($checkRc -eq 11) {
+            Reset-MaintenanceStamp
+            Log "check postponed: repository locked, a later slot today retries"
+            exit 0
+        }
+        if ($checkRc -ne 0) { Fail "check FAILED rc=$checkRc" $checkRc "Maintenance FAILED" }
     }
     Log "all done"
 }

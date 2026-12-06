@@ -52,6 +52,14 @@ $BackupConfig = @{
     # an ordinary locked file; a dozen means the snapshot is gone.
     VssLossErrorLimit = 10
 
+    # forget/prune/check need the repository to themselves. Another machine's
+    # backup, or a multi-day initial ingest on this one, holds a lock for as
+    # long as it runs, and restic then exits 11 ("failed to lock"). That is a
+    # postponement, not a failure - but only for a while: a lock nobody owns
+    # any more would otherwise silence retention for good. After this long
+    # without a successful forget the run reports FAILED.
+    RetentionStaleHours = 72
+
     MaintenanceDay = [DayOfWeek]::Sunday   # prune + check run on this weekday
     CheckSubset  = "2%"                    # share of pack data read back per check
     # Who owns prune/check when several machines back up into the SAME
