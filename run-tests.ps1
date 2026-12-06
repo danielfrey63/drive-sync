@@ -24,7 +24,10 @@ if ($IfStaged) {
     if (-not ($staged -match '(\.ps1|^filters\.txt)$')) { exit 0 }
 }
 
-$tests = @(Get-ChildItem (Join-Path $PSScriptRoot "test-*.ps1") | Where-Object { $_.Name -like "*$Filter*" })
+# the backup pipeline keeps its tests next to its own scripts, and they were
+# invisible to this runner (and to the pre-commit hook) until 06.12.2026
+$tests = @(Get-ChildItem (Join-Path $PSScriptRoot "test-*.ps1"), (Join-Path $PSScriptRoot "backup\test-*.ps1") -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like "*$Filter*" })
 if ($tests.Count -eq 0) { Write-Host "no test matches '$Filter'"; exit 1 }
 
 # side by side: each test is a process of its own with a scratch folder of its
