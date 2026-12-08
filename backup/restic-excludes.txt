@@ -47,6 +47,9 @@ C:\Users\*\scoop\shims
 C:\Users\*\AppData\Local\Docker
 C:\Users\*\AppData\Local\Programs
 C:\Users\*\AppData\Local\Temp
+# transfer stage of laptop-setup\setup\transfer-restic.ps1, uploaded as its own snapshot
+C:\Users\*\AppData\Local\umzug
+C:\Users\*\AppData\Local\umzug-personal
 C:\Users\*\AppData\Local\pip
 C:\Users\*\AppData\Local\uv
 C:\Users\*\AppData\Local\npm-cache
